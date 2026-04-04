@@ -5,12 +5,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-npm run dev       # Vite dev server on :5173
+npm run dev       # Vite (:5173) + API (:3002) — use this for AI survey generation
+npm run dev:web   # Vite only; run `node server.mjs` separately if you need /api
 npm run build     # tsc + vite build → dist/
-node server.mjs   # Local API proxy on :3002 (run alongside dev)
+npm run preview   # Preview the production build locally
+npm run lint      # ESLint over src/ (ts,tsx)
+node server.mjs   # API only (included in `npm run dev`)
 ```
 
-The Vite dev server proxies `/api/*` to `http://localhost:3002`. Both processes must be running for AI generation to work locally. The port is controlled by the `PORT` env var (default 3002).
+The Vite dev server proxies `/api/*` to `http://localhost:3002`. `PORT` defaults to 3002.
+
+## Deployment
+
+Deployed on Vercel. `vercel.json` rewrites all non-`/api/*` paths to `/index.html` for SPA routing. The `api/` directory is Vercel serverless functions — `api/anthropic.ts` is the only one.
 
 ## Environment
 
@@ -33,12 +40,12 @@ Copy `.env.example` → `.env` and add `ANTHROPIC_API_KEY`. The `server.mjs` loa
 - `/survey/:shareId/form` — all-questions-at-once form
 - `/survey/:shareId/chat` — one-question-at-a-time conversational mode
 
-**AI generation** (`src/pages/Create.tsx`): POSTs `{ prompt }` to `/api/anthropic`, receives a plain JSON `AISurvey` object, then `scaffoldFromAI()` hydrates it with UUIDs into the full `Survey` shape. The survey is loaded into editable state — nothing is saved until the user clicks Save/Share.
+**AI generation** (`src/pages/Create.tsx`): POSTs `{ prompt }` to `/api/anthropic`, which calls `claude-sonnet-4-20250514` and returns a plain JSON `AISurvey` object. `scaffoldFromAI()` hydrates it with `crypto.randomUUID()` IDs into the full `Survey` shape. The survey is loaded into editable state — nothing is saved until the user clicks Save/Share. `lastSaveRef` is shared between save debounce (500 ms) and AI rate-limit (2 000 ms).
 
 **Design system** is entirely in `src/index.css` via CSS custom properties (`--accent`, `--font-serif`, `--font-mono`, etc.). Use these tokens rather than hardcoded values. Animation utilities (`.anim-fade-up`, `.stagger`) are defined there.
 
 ## Key constraints
 
 - Max 50 questions/survey, 500 chars/question (enforced client-side)
-- Client-side rate limit on AI generation: 1 req/2s (tracked via `lastSaveRef`)
+- Client-side rate limit on AI generation: 1 req/2s; save debounce: 500ms (both tracked via shared `lastSaveRef`)
 - All question types: `multiple_choice`, `short_text`, `long_text`, `rating`, `yes_no`

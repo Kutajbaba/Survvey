@@ -114,7 +114,15 @@ export default function Create() {
         throw new Error(res.ok ? 'Invalid response from server' : `Server error (${res.status}). Is the API server running? Run: node server.mjs`);
       }
       if (!res.ok) {
-        const msg = (data?.detail ?? data?.error) || `Request failed (${res.status})`;
+        const hint =
+          res.status === 500 && !raw.trim()
+            ? ' API server may be down. Run npm run dev (starts Vite + API) or in a second terminal: node server.mjs'
+            : '';
+        const msg =
+          (typeof data?.detail === 'string' && data.detail) ||
+          (typeof data?.error === 'string' && data.error) ||
+          (raw.trim().length > 0 && raw.length < 400 ? raw.trim() : '') ||
+          `Request failed (${res.status}).${hint} Set ANTHROPIC_API_KEY in .env if missing.`;
         throw new Error(msg);
       }
       const { title: t, description: d, questions: qs } = scaffoldFromAI(data as AISurvey);

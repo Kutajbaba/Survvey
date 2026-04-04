@@ -5,8 +5,27 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import Anthropic from '@anthropic-ai/sdk';
+import { collectTextFromContent, parseSurveyJsonFromModelText } from './ai-survey-json.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+const surveyPrompt = (prompt) => `Generate a survey based on this request: ${prompt}
+
+Return ONLY valid JSON matching this schema:
+{
+  "title": "string",
+  "description": "string",
+  "questions": [
+    {
+      "type": "multiple_choice|short_text|long_text|rating|yes_no",
+      "text": "string",
+      "required": boolean,
+      "options": ["string"]
+    }
+  ]
+}
+
+Use SurveyMonkey best practices. 5–12 questions. No markdown, no explanations, no code fences.`;
 
 // Load .env from script dir or cwd; strip BOM and \r so keys load reliably
 function loadEnv(filename) {
@@ -62,34 +81,34 @@ const server = createServer(async (req, res) => {
         return;
       }
       const { prompt } = JSON.parse(body);
-      const message = await client.messages.create({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 2048,
-        messages: [{
-          role: 'user',
-          content: `Generate a survey based on this request: ${prompt}
+      const primary = process.env.ANTHROPIC_MODEL?.trim() || 'claude-sonnet-4-20250514';
+      const models = [...new Set([primary, 'claude-sonnet-4-20250514', 'claude-3-5-sonnet-20241022'])];
+      let message = null;
+      let lastErr = null;
+      for (const model of models) {
+        try {
+          message = await client.messages.create({
+            model,
+            max_tokens: 2048,
+            messages: [{ role: 'user', content: surveyPrompt(prompt) }],
+          });
+          break;
+        } catch (e) {
+          lastErr = e;
+          const st = e?.status ?? e?.statusCode;
+          const msg = String(e?.message ?? e);
+          const modelMissing = st === 404 || /not_found|model/i.test(msg);
+          if (modelMissing && models.indexOf(model) < models.length - 1) {
+            console.warn('Model unavailable:', model, '→ trying fallback');
+            continue;
+          }
+          throw e;
+        }
+      }
+      if (!message) throw lastErr ?? new Error('No model response');
 
-Return ONLY valid JSON matching this schema:
-{
-  "title": "string",
-  "description": "string",
-  "questions": [
-    {
-      "type": "multiple_choice|short_text|long_text|rating|yes_no",
-      "text": "string",
-      "required": boolean,
-      "options": ["string"]
-    }
-  ]
-}
-
-Use SurveyMonkey best practices. 5–12 questions. No markdown, no explanations, no code fences.`,
-        }],
-      });
-
-      const text = message.content[0].type === 'text' ? message.content[0].text : '';
-      const cleaned = text.replace(/^```(?:json)?\n?/i, '').replace(/\n?```$/i, '').trim();
-      const parsed = JSON.parse(cleaned);
+      const text = collectTextFromContent(message.content);
+      const parsed = parseSurveyJsonFromModelText(text);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(parsed));
     } catch (err) {
@@ -97,9 +116,12 @@ Use SurveyMonkey best practices. 5–12 questions. No markdown, no explanations,
       const status = err?.status ?? err?.statusCode;
       console.error('Survey generation error:', status, msg, err);
       const isAuthError = status === 401 || /api_key|authentication|invalid.*key|unauthorized/i.test(msg);
+      const isJsonError = /JSON|parse|incomplete|Empty model/i.test(msg);
       const detail = isAuthError
         ? 'Invalid or missing API key. Check ANTHROPIC_API_KEY in .env.'
-        : (msg || 'Failed to generate survey');
+        : isJsonError
+          ? msg + ' You can try again.'
+          : (msg || 'Failed to generate survey');
       res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Failed to generate survey', detail: detail }));
     }
